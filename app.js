@@ -7,6 +7,7 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pname = (id) => (db.players.find((p) => p.id === id) || { name: '?' }).name;
+const cand = (id) => { const p = db.players.find((x) => x.id === id) || { name: '?' }; return { id, name: p.name, alias: p.alias || '' }; };
 const ovs = (l) => `${Math.floor(l / 6)}.${l % 6}`;
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
 
@@ -152,7 +153,7 @@ function listen(onHeard = handleVoice) {
 
 function voiceCtx() {
   const m = db.current, inn = cur(), st = stats(inn);
-  const P = (ids) => ids.map((id) => ({ id, name: pname(id) }));
+  const P = (ids) => ids.map(cand);
   return {
     batters: P(m.teams[inn.bat].players.filter((id) => !(st.bat[id] && st.bat[id].out) && id !== inn.striker && id !== inn.nonStriker)),
     bowlers: P(m.teams[1 - inn.bat].players),
@@ -177,11 +178,11 @@ function handleVoice(alts) {
 function handleSetupVoice(alts) {
   if (db.current) return;
   if (!draft) draft = { a: 'Team A', b: 'Team B', overs: 6, side: {}, first: 0 };
-  const players = db.players.map((p) => ({ id: p.id, name: p.name }));
+  const players = db.players.map((p) => cand(p.id));
   let r = null, heard = alts[0] || '';
   for (const t of alts) {
     const x = parseSetup(t, players, [draft.a, draft.b]);
-    if (x.add || x.shuffle || x.start || x.overs || x.first !== null || x.teams.some((t) => t && t.length)) { r = x; heard = t; break; }
+    if (x.add || x.shuffle || x.start || x.overs || x.first !== null || x.ambiguous.length || x.teams.some((t) => t && t.length)) { r = x; heard = t; break; }
   }
   if (!r) { toast(`🎤 "${esc(heard)}" → Puriyala. Eg: "Team A Kumar Ravi, Team B Arun Vijay, 6 overs, start"`); say('Sorry, say again'); return; }
   const done = [];
@@ -202,6 +203,7 @@ function handleSetupVoice(alts) {
   render();
   let msg = `🎤 "${esc(heard)}"<br><b>${esc(done.join(' · ') || '-')}</b>`;
   if (unknown.length) msg += `<br>❓ Theriyala: ${esc(unknown.join(', '))}. "add player ${esc(unknown[0])}" sollunga`;
+  for (const a of r.ambiguous) msg += `<br>❓ "${esc(a.word)}" yaaru? ${esc(a.ids.map(pname).join(' / '))}. Full name sollunga`;
   toast(msg);
   if (r.start) A.start(); else say(done.join('. '));
 }
@@ -257,7 +259,8 @@ function vPlayers() {
   const s = db.settings;
   return `<section class="card"><h2>Players (${db.players.length})</h2>
   <form onsubmit="A.addPlayer(event)"><input id="pn" placeholder="Player name" autocomplete="off"><button class="btn">Add</button></form>
-  <ul class="list">${db.players.map((p) => `<li><span>${esc(p.name)}</span><button class="x" onclick="A.delPlayer('${p.id}')">✕</button></li>`).join('') || '<li class="muted">Innum players add pannala</li>'}</ul></section>
+  <p class="hint">🎤✏️ press panni nickname podunga (eg: Mohammed Ibrahim → <code>Ibu, Ibrahim</code>). Voice la nickname sonna kooda andha player ah purinjukkum.</p>
+  <ul class="list">${db.players.map((p) => `<li><span>${esc(p.name)}${p.alias ? `<br><small class="muted">🎤 ${esc(p.alias)}</small>` : ''}</span><span><button class="x" title="Nickname" onclick="A.alias('${p.id}')">🎤✏️</button><button class="x" onclick="A.delPlayer('${p.id}')">✕</button></span></li>`).join('') || '<li class="muted">Innum players add pannala</li>'}</ul></section>
   <section class="card"><h2>Settings</h2>
   <label>Voice language<select onchange="A.set('lang',this.value)">
     <option value="en-IN" ${s.lang === 'en-IN' ? 'selected' : ''}>English (India), recommended for Tanglish</option>
@@ -418,6 +421,12 @@ const A = window.A = {
     db.players = db.players.filter((p) => p.id !== id); save(); render();
   },
   set(k, v) { db.settings[k] = v; save(); },
+  alias(id) {
+    const p = db.players.find((x) => x.id === id);
+    const v = prompt(`${p.name}: voice la vera enna per la kooptuveenga? (comma separate pannunga, eg: Ibu, Ibrahim)`, p.alias || '');
+    if (v === null) return;
+    p.alias = v.split(',').map((x) => x.trim()).filter(Boolean).join(', '); save(); render();
+  },
   cycle(id) { const s = draft.side[id]; if (s === undefined) draft.side[id] = 0; else if (s === 0) draft.side[id] = 1; else delete draft.side[id]; render(); },
   shuffle() {
     const ids = db.players.map((p) => p.id).sort(() => Math.random() - 0.5);

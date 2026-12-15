@@ -31,17 +31,50 @@ function wordScore(w, p) {
   if (p.length >= 6 && lev(w, p) <= 2) return 2;
   return 9;
 }
-function matchWord(w, cands) {
-  let best = null, bs = 9;
-  for (const c of cands || []) for (const p of c.name.toLowerCase().split(/\s+/).filter(Boolean)) {
-    const s = wordScore(w, p); if (s < bs) { bs = s; best = c.id; }
-  }
-  return best;
+// Spelling variants speech-to-text gives for the same name.
+const CANON = { mohd: 'mohammed', md: 'mohammed', mohamed: 'mohammed', mohammad: 'mohammed', muhammad: 'mohammed',
+  muhammed: 'mohammed', mohamad: 'mohammed', mohammod: 'mohammed' };
+const canon = (w) => CANON[w] || w;
+const splitName = (n) => String(n || '').toLowerCase().replace(/[^\p{L}\p{M}\p{N} ]/gu, ' ').split(/\s+/).filter(Boolean).map(canon);
+// A player can be called by full name or by any nickname ("alias", comma separated).
+function nameKeys(c) {
+  const keys = [splitName(c.name)];
+  for (const a of String(c.alias || '').split(',')) { const k = splitName(a); if (k.length) keys.push(k); }
+  return keys;
 }
-// All players named in the sentence, in the order spoken.
+
+// Which player is named starting at words[i]? Full multi-word names win over single words,
+// so "mohammed ibrahim" is one player, not two. Returns {id, len} | {ambiguous:[ids], len:1} | null.
+function matchAt(words, i, cands) {
+  const W = words.map(canon);
+  let best = null;
+  for (const c of cands || []) for (const k of nameKeys(c)) {
+    if (k.length < 2 || i + k.length > W.length) continue;
+    let ok = true;
+    for (let j = 0; j < k.length; j++) if (wordScore(W[i + j], k[j]) > 2) { ok = false; break; }
+    if (ok && (!best || k.length > best.len)) best = { id: c.id, len: k.length };
+  }
+  if (best) return best;
+  // Single word: a player whose whole name (or nickname) is this word beats one where it is only part of the name.
+  let bs = 99, ids = [];
+  for (const c of cands || []) for (const k of nameKeys(c)) for (const p of k) {
+    const w = wordScore(W[i], p); if (w === 9) continue;
+    const sc = w * 2 + (k.length > 1 ? 1 : 0);
+    if (sc < bs) { bs = sc; ids = [c.id]; } else if (sc === bs && !ids.includes(c.id)) ids.push(c.id);
+  }
+  if (ids.length === 1) return { id: ids[0], len: 1 };
+  if (ids.length > 1) return { ambiguous: ids, len: 1 };
+  return null;
+}
+function matchWord(w, cands) { const m = matchAt([w], 0, cands); return m && m.id ? m.id : null; }
+// All players named in the sentence, in the order spoken (ambiguous single words are skipped).
 function matchPlayers(words, cands) {
   const out = [];
-  for (const w of words) { const id = matchWord(w, cands); if (id && !out.includes(id)) out.push(id); }
+  for (let i = 0; i < words.length;) {
+    const m = matchAt(words, i, cands);
+    if (m && m.id && !out.includes(m.id)) out.push(m.id);
+    i += m ? m.len : 1;
+  }
   return out;
 }
 
@@ -117,7 +150,7 @@ const FILLER = new Set(['and', 'with', 'vs', 'versus', 'is', 'are', 'in', 'the',
 
 function parseSetup(raw, players, teamNames = []) {
   const clean = String(raw).toLowerCase().replace(/[^\p{L}\p{M}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim();
-  const r = { teams: [null, null], overs: null, first: null, start: false, shuffle: false, add: null, unknown: [] };
+  const r = { teams: [null, null], overs: null, first: null, start: false, shuffle: false, add: null, unknown: [], ambiguous: [] };
   if (!clean) return r;
   const words = clean.split(' ');
 
@@ -151,12 +184,14 @@ function parseSetup(raw, players, teamNames = []) {
       if (curTeam !== null && namedSinceMarker === 0 && i - markerAt <= 2) r.first = curTeam;
       curTeam = null; continue;
     }
-    const id = matchWord(w, players);
-    if (id) {
+    const m = matchAt(words, i, players);
+    if (m && m.ambiguous) { if (curTeam !== null) r.ambiguous.push({ word: w, ids: m.ambiguous }); continue; }
+    if (m) {
       if (curTeam !== null) {
-        for (const t of r.teams) if (t && t.includes(id)) t.splice(t.indexOf(id), 1);
-        r.teams[curTeam].push(id); namedSinceMarker++;
+        for (const t of r.teams) if (t && t.includes(m.id)) t.splice(t.indexOf(m.id), 1);
+        r.teams[curTeam].push(m.id); namedSinceMarker++;
       }
+      i += m.len - 1;
       continue;
     }
     if (!FILLER.has(w) && !(w in OVERNUM) && !/^\d+$/.test(w) && w.length > 2 && !TEAM_A.has(w) && !TEAM_B.has(w)) r.unknown.push(w);
