@@ -25,6 +25,26 @@ function lev(a, b) {
   return d[a.length][b.length];
 }
 
+function wordScore(w, p) {
+  if (w === p) return 0;
+  if (p.length >= 4 && lev(w, p) <= 1) return 1;
+  if (p.length >= 6 && lev(w, p) <= 2) return 2;
+  return 9;
+}
+function matchWord(w, cands) {
+  let best = null, bs = 9;
+  for (const c of cands || []) for (const p of c.name.toLowerCase().split(/\s+/).filter(Boolean)) {
+    const s = wordScore(w, p); if (s < bs) { bs = s; best = c.id; }
+  }
+  return best;
+}
+// All players named in the sentence, in the order spoken.
+function matchPlayers(words, cands) {
+  const out = [];
+  for (const w of words) { const id = matchWord(w, cands); if (id && !out.includes(id)) out.push(id); }
+  return out;
+}
+
 // Find the player whose name best matches a word in the sentence.
 function matchPlayer(words, cands) {
   let best = null, bestScore = 9;
@@ -52,13 +72,14 @@ function parseCommand(raw, ctx = {}) {
   if (has(/ (score|evlo|evvalavu|ஸ்கோர்) /)) return { type: 'score' };
   if (has(/ (swap|strike change|change strike|rotate strike) /)) return { type: 'swap' };
 
-  if (has(/ (bowling|bowler|bowls|bowl|பவுலிங்) /)) {
-    const id = matchPlayer(words, ctx.bowlers);
-    return id ? { type: 'bowler', id } : { type: 'unknown-player', role: 'bowler' };
-  }
-  if (has(/ (batting|batsman|batter|coming in|new bat|பேட்டிங்) /)) {
-    const id = matchPlayer(words, ctx.batters);
-    return id ? { type: 'batter', id } : { type: 'unknown-player', role: 'batter' };
+  // "Kumar Ravi batting, Surendran bowling": batters come from the batting team, bowler from the fielding team
+  const batKw = has(/ (batting|batsman|batsmen|batter|batters|coming in|new bat|opening|openers|பேட்டிங்) /);
+  const bowlKw = has(/ (bowling|bowler|bowls|bowl|பவுலிங்) /);
+  if (batKw || bowlKw) {
+    const batters = batKw ? matchPlayers(words, ctx.batters).slice(0, 2) : [];
+    const bowler = bowlKw ? (matchPlayers(words, ctx.bowlers)[0] || null) : null;
+    if (!batters.length && !bowler) return { type: 'unknown-player', role: bowlKw ? 'bowler' : 'batter' };
+    return { type: 'setup', batters, bowler };
   }
 
   let n = null;
@@ -84,4 +105,63 @@ function parseCommand(raw, ctx = {}) {
   return null;
 }
 
-if (typeof module !== 'undefined') module.exports = { parseCommand, matchPlayer };
+// ---------- match setup by voice ----------
+// "Team A Kumar Ravi Arun, team B Surendran Karthi Vijay, 6 overs, team B batting first, start"
+const TEAM_A = new Set(['a', 'one', '1', 'won', 'ae', 'ay', 'ஒன்னு']);
+const TEAM_B = new Set(['b', 'two', '2', 'to', 'too', 'bee', 'be', 'ரெண்டு']);
+const OVERNUM = { ...NUM, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20,
+  ezhu: 7, ettu: 8, onbadhu: 9, pathu: 10 };
+const FILLER = new Set(['and', 'with', 'vs', 'versus', 'is', 'are', 'in', 'the', 'players', 'player', 'team', 'teams',
+  'over', 'overs', 'batting', 'bat', 'first', 'start', 'match', 'lets', 'let', 's', 'play', 'name', 'side', 'pannu',
+  'okay', 'ok', 'then', 'also', 'um', 'uh', 'second', 'random', 'shuffle', 'mix', 'begin', 'now', 'set', 'of', 'for']);
+
+function parseSetup(raw, players, teamNames = []) {
+  const clean = String(raw).toLowerCase().replace(/[^\p{L}\p{M}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim();
+  const r = { teams: [null, null], overs: null, first: null, start: false, shuffle: false, add: null, unknown: [] };
+  if (!clean) return r;
+  const words = clean.split(' ');
+
+  const add = clean.match(/(?:add|new) player (.+)/);
+  if (add) { r.add = add[1].replace(/\b\w/g, (c) => c.toUpperCase()); return r; }
+  if (/\b(random|shuffle|mix)\b/.test(clean)) r.shuffle = true;
+  if (/\b(start|begin|aarambi\w*|lets play)\b/.test(clean)) r.start = true;
+  const ov = clean.match(/\b(\d+|[a-z]+) overs?\b/);
+  if (ov) { const n = /^\d+$/.test(ov[1]) ? +ov[1] : OVERNUM[ov[1]]; if (n > 0 && n <= 50) r.overs = n; }
+
+  const custom = teamNames.map((n) => {
+    const w = String(n || '').toLowerCase().trim().split(/\s+/)[0];
+    return w && w !== 'team' ? w : null;
+  });
+  let curTeam = null, markerAt = -9, namedSinceMarker = 0;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i], nx = words[i + 1];
+    let k = null, skip = 0;
+    if (w === 'team' && TEAM_A.has(nx)) { k = 0; skip = 1; }
+    else if (w === 'team' && TEAM_B.has(nx)) { k = 1; skip = 1; }
+    else if ((w === 'first' || w === '1st') && nx === 'team') { k = 0; skip = 1; }
+    else if ((w === 'second' || w === '2nd') && nx === 'team') { k = 1; skip = 1; }
+    else if (custom[0] && w === custom[0]) k = 0;
+    else if (custom[1] && w === custom[1]) k = 1;
+    if (k !== null) {
+      curTeam = k; markerAt = i + skip; namedSinceMarker = 0;
+      if (!r.teams[k]) r.teams[k] = [];
+      i += skip; continue;
+    }
+    if (w === 'batting' || w === 'bat') {
+      if (curTeam !== null && namedSinceMarker === 0 && i - markerAt <= 2) r.first = curTeam;
+      curTeam = null; continue;
+    }
+    const id = matchWord(w, players);
+    if (id) {
+      if (curTeam !== null) {
+        for (const t of r.teams) if (t && t.includes(id)) t.splice(t.indexOf(id), 1);
+        r.teams[curTeam].push(id); namedSinceMarker++;
+      }
+      continue;
+    }
+    if (!FILLER.has(w) && !(w in OVERNUM) && !/^\d+$/.test(w) && w.length > 2 && !TEAM_A.has(w) && !TEAM_B.has(w)) r.unknown.push(w);
+  }
+  return r;
+}
+
+if (typeof module !== 'undefined') module.exports = { parseCommand, matchPlayer, matchPlayers, parseSetup };

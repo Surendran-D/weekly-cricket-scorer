@@ -137,14 +137,14 @@ function scoreLine() {
 }
 
 let rec = null;
-function listen() {
+function listen(onHeard = handleVoice) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { toast('Indha browser la voice support illa. Android la Chrome use pannunga.'); return; }
   if (rec) { rec.stop(); return; }
   if (window.speechSynthesis) speechSynthesis.cancel();
   rec = new SR(); rec.lang = db.settings.lang; rec.interimResults = false; rec.maxAlternatives = 4;
   const btn = $('#micBtn'); if (btn) { btn.classList.add('live'); btn.textContent = '🔴 Listening… pesunga'; }
-  rec.onresult = (e) => handleVoice([...e.results[0]].map((a) => a.transcript));
+  rec.onresult = (e) => onHeard([...e.results[0]].map((a) => a.transcript));
   rec.onerror = (e) => { if (e.error !== 'no-speech' && e.error !== 'aborted') toast('Mic error: ' + e.error); };
   rec.onend = () => { rec = null; const b = $('#micBtn'); if (b) { b.classList.remove('live'); b.textContent = '🎤 Tap & speak'; } };
   rec.start();
@@ -174,22 +174,56 @@ function handleVoice(alts) {
   say('Sorry, say again');
 }
 
+function handleSetupVoice(alts) {
+  if (db.current) return;
+  if (!draft) draft = { a: 'Team A', b: 'Team B', overs: 6, side: {}, first: 0 };
+  const players = db.players.map((p) => ({ id: p.id, name: p.name }));
+  let r = null, heard = alts[0] || '';
+  for (const t of alts) {
+    const x = parseSetup(t, players, [draft.a, draft.b]);
+    if (x.add || x.shuffle || x.start || x.overs || x.first !== null || x.teams.some((t) => t && t.length)) { r = x; heard = t; break; }
+  }
+  if (!r) { toast(`🎤 "${esc(heard)}" → Puriyala. Eg: "Team A Kumar Ravi, Team B Arun Vijay, 6 overs, start"`); say('Sorry, say again'); return; }
+  const done = [];
+  if (r.add) {
+    if (db.players.some((p) => p.name.toLowerCase() === r.add.toLowerCase())) done.push(r.add + ' already irukkaar');
+    else { db.players.push({ id: uid(), name: r.add }); save(); done.push('Added ' + r.add); }
+  }
+  if (r.shuffle) { A.shuffle(); done.push('Random teams'); }
+  r.teams.forEach((ids, k) => {
+    if (!ids || !ids.length) return;
+    for (const id of Object.keys(draft.side)) if (draft.side[id] === k) delete draft.side[id];
+    for (const id of ids) draft.side[id] = k;
+    done.push(`${k ? draft.b : draft.a}: ${ids.map(pname).join(', ')}`);
+  });
+  if (r.overs) { draft.overs = r.overs; done.push(r.overs + ' overs'); }
+  if (r.first !== null) { draft.first = r.first; done.push(`${r.first ? draft.b : draft.a} batting first`); }
+  const unknown = r.unknown.filter((w) => /^[a-z]+$/.test(w) && w.length > 2);
+  render();
+  let msg = `🎤 "${esc(heard)}"<br><b>${esc(done.join(' · ') || '-')}</b>`;
+  if (unknown.length) msg += `<br>❓ Theriyala: ${esc(unknown.join(', '))}. "add player ${esc(unknown[0])}" sollunga`;
+  toast(msg);
+  if (r.start) A.start(); else say(done.join('. '));
+}
+
 function runCommand(c, heard) {
   const inn = cur();
   const show = (txt, withUndo) => toast(`🎤 "${heard}" → <b>${esc(txt)}</b>`, withUndo);
   if (c.type === 'undo') return undo();
   if (c.type === 'swap') { A.swap(); return show('Strike swapped'); }
   if (c.type === 'score') { const s = scoreLine(); say(s); return show(s); }
-  if (c.type === 'bowler') {
-    inn.bowler = c.id; save(); render(); say(pname(c.id) + ' bowling');
-    return show(pname(c.id) + ' bowling');
-  }
-  if (c.type === 'batter') {
-    if (!inn.striker) inn.striker = c.id;
-    else if (!inn.nonStriker) inn.nonStriker = c.id;
-    else return toast('Rendu batters already irukanga. Name ah tap panni maathunga.');
-    save(); render(); say(pname(c.id) + ' batting');
-    return show(pname(c.id) + ' batting');
+  if (c.type === 'setup') {
+    const done = [];
+    if (c.bowler) { inn.bowler = c.bowler; done.push(pname(c.bowler) + ' bowling'); }
+    for (const id of c.batters) {
+      if (!inn.striker) inn.striker = id;
+      else if (!inn.nonStriker) inn.nonStriker = id;
+      else { toast('Rendu batters already irukanga. Name ah tap panni maathunga.'); break; }
+      done.push(pname(id) + ' batting');
+    }
+    if (!done.length) return;
+    save(); render(); say(done.join(', '));
+    return show(done.join(', '));
   }
   if (c.type === 'ball') { const b = ball(c); if (b) show(ballWords(b), true); }
 }
@@ -236,10 +270,15 @@ function vPlayers() {
 
 function vNew() {
   if (!draft) draft = { a: 'Team A', b: 'Team B', overs: 6, side: {}, first: 0 };
-  if (db.players.length < 4) return `<section class="card"><h2>New match</h2><p>Minimum 4 players venum.</p><button class="btn big" onclick="A.go('players')">➕ Add players</button></section>`;
+  if (db.players.length < 4) return `<section class="card"><h2>New match</h2><p>Minimum 4 players venum.</p><button class="btn big" onclick="A.go('players')">➕ Add players</button>
+  <button id="micBtn" onclick="A.listenSetup()">🎤 Tap &amp; speak</button><p class="hint">Voice la: <code>add player Kumar</code></p></section>`;
   const cnt = (k) => Object.values(draft.side).filter((v) => v === k).length;
   const chip = (p) => { const s = draft.side[p.id]; return `<button class="chip ${s === 0 ? 'ta' : s === 1 ? 'tb' : ''}" onclick="A.cycle('${p.id}')">${esc(p.name)}</button>`; };
-  return `<section class="card"><h2>New match</h2>
+  return `<button id="micBtn" onclick="A.listenSetup()">🎤 Tap &amp; speak</button>
+  <section class="card help"><b>Voice la match set pannunga:</b><br>
+  <code>Team A Kumar Ravi Arun</code> · <code>Team B Surendran Karthi Vijay</code> · <code>6 overs</code> · <code>Team B batting first</code> · <code>random teams</code> · <code>add player Dinesh</code> · <code>start</code><br>
+  Ellaam ore sentence la kooda sollalam.</section>
+  <section class="card"><h2>New match</h2>
   <div class="row"><label>Team 1<input value="${esc(draft.a)}" onchange="draft.a=this.value;A.r()"></label>
   <label>Team 2<input value="${esc(draft.b)}" onchange="draft.b=this.value;A.r()"></label></div>
   <label>Overs<input type="number" inputmode="numeric" min="1" max="50" value="${draft.overs}" onchange="draft.overs=+this.value"></label>
@@ -291,7 +330,7 @@ function vScore() {
       <button class="k out" onclick="A.out()">OUT</button>
     </div>
     <div class="links"><button class="btn sec" onclick="A.card()">📋 Scorecard</button><button class="btn sec" onclick="A.share()">📤 Share</button><button class="btn sec" onclick="A.endInn()">⏹ End innings</button><button class="btn sec" onclick="A.abandon()">✕ Abandon</button></div>
-    <section class="card help" style="margin-top:12px"><b>Voice commands:</b> <code>four</code> · <code>six</code> · <code>dot</code> · <code>single</code> / <code>two</code> · <code>wide</code> · <code>wide two</code> · <code>no ball four</code> · <code>leg bye one</code> · <code>bowled</code> / <code>caught</code> / <code>run out</code> · <code>Ravi bowling</code> · <code>Kumar batting</code> · <code>swap</code> · <code>undo</code> · <code>score</code><br>Tanglish um ok: <code>naalu</code>, <code>aaru</code>, <code>rendu</code>, <code>onnu</code></section>`;
+    <section class="card help" style="margin-top:12px"><b>Voice commands:</b> <code>four</code> · <code>six</code> · <code>dot</code> · <code>single</code> / <code>two</code> · <code>wide</code> · <code>wide two</code> · <code>no ball four</code> · <code>leg bye one</code> · <code>bowled</code> / <code>caught</code> / <code>run out</code> · <code>Kumar Ravi batting, Surendran bowling</code> · <code>swap</code> · <code>undo</code> · <code>score</code><br>Tanglish um ok: <code>naalu</code>, <code>aaru</code>, <code>rendu</code>, <code>onnu</code></section>`;
 }
 
 function howOut(o) {
@@ -365,7 +404,8 @@ function shareText(m) {
 const A = window.A = {
   r: render,
   go(v) { view = v; cardId = null; render(); scrollTo(0, 0); },
-  listen,
+  listen: () => listen(handleVoice),
+  listenSetup: () => listen(handleSetupVoice),
   addPlayer(e) {
     e.preventDefault();
     const name = $('#pn').value.trim(); if (!name) return;
@@ -390,7 +430,8 @@ const A = window.A = {
       teams: [{ name: draft.a.trim() || 'Team A', players: t(0) }, { name: draft.b.trim() || 'Team B', players: t(1) }],
       innings: [newInn(draft.first)], done: false, result: null };
     draft = null; save(); render();
-    toast('Match start! Batters &amp; bowler select pannunga');
+    toast('Match start! Sollunga: "Kumar Ravi batting, Surendran bowling"');
+    say('Match started. Tell batters and bowler');
   },
   pick(slot) {
     const m = db.current, inn = cur(), st = stats(inn);
@@ -452,6 +493,7 @@ const A = window.A = {
   closeSheet() { $('#sheetBg').classList.remove('show'); },
   sheetPick(i) { const f = sheetFns[i]; A.closeSheet(); f(); },
   _voice: handleVoice,
+  _setupVoice: handleSetupVoice,
 };
 
 render();
