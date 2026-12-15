@@ -146,7 +146,16 @@ function listen(onHeard = handleVoice) {
   rec = new SR(); rec.lang = db.settings.lang; rec.interimResults = false; rec.maxAlternatives = 4;
   const btn = $('#micBtn'); if (btn) { btn.classList.add('live'); btn.textContent = '🔴 Listening… pesunga'; }
   rec.onresult = (e) => onHeard([...e.results[0]].map((a) => a.transcript));
-  rec.onerror = (e) => { if (e.error !== 'no-speech' && e.error !== 'aborted') toast('Mic error: ' + e.error); };
+  rec.onerror = (e) => {
+    if (e.error === 'no-speech' || e.error === 'aborted') return;
+    const msg = {
+      network: '⚠️ Voice server reach aagala. Indha voice feature Google Chrome la mattum dhaan work aagum (Brave, Opera, Vivaldi la work aagaadhu). Internet / VPN check pannunga.<br>Illana keezha irukura box la keyboard 🎤 use pannunga.',
+      'not-allowed': '⚠️ Mic permission illa. Address bar la 🔒 press panni Microphone → Allow pannunga.',
+      'service-not-allowed': '⚠️ Indha browser voice allow pannala. Google Chrome use pannunga, illana keezha irukura box la keyboard 🎤 use pannunga.',
+      'audio-capture': '⚠️ Mic kedaikkala. Bluetooth / mic connect aagirukka nu check pannunga.',
+    }[e.error] || 'Mic error: ' + e.error;
+    toast(msg, false, 9000);
+  };
   rec.onend = () => { rec = null; const b = $('#micBtn'); if (b) { b.classList.remove('live'); b.textContent = '🎤 Tap & speak'; } };
   rec.start();
 }
@@ -232,11 +241,11 @@ function runCommand(c, heard) {
 
 // ---------- UI helpers ----------
 let toastT;
-function toast(html, withUndo) {
+function toast(html, withUndo, ms) {
   const t = $('#toast');
   t.innerHTML = `<span>${html}</span>` + (withUndo ? '<button onclick="A.undo()">Undo</button>' : '');
   t.classList.add('show'); clearTimeout(toastT);
-  toastT = setTimeout(() => t.classList.remove('show'), withUndo ? 4500 : 3000);
+  toastT = setTimeout(() => t.classList.remove('show'), ms || (withUndo ? 4500 : 3000));
 }
 function sheet(title, opts) {
   sheetFns = opts.map((o) => o.fn);
@@ -253,6 +262,12 @@ function render() {
   else if (view === 'history') app.innerHTML = vHistory();
   else if (view === 'card') app.innerHTML = vCard(cardId ? db.history.find((m) => m.id === cardId) : db.current);
   else app.innerHTML = db.current ? vScore() : vNew();
+}
+
+// Mic button plus a text box: if browser voice fails, the phone keyboard's own mic (Gboard / iPhone dictation) still works.
+function micBox(kind) {
+  return `<button id="micBtn" onclick="A.${kind === 'setup' ? 'listenSetup' : 'listen'}()">🎤 Tap &amp; speak</button>
+  <form class="cmd" onsubmit="A.typed(event,'${kind}')"><input name="c" placeholder="Illana inga type / keyboard 🎤 la pesunga" autocomplete="off" enterkeyhint="go"><button class="btn sec">Go</button></form>`;
 }
 
 function vPlayers() {
@@ -274,10 +289,10 @@ function vPlayers() {
 function vNew() {
   if (!draft) draft = { a: 'Team A', b: 'Team B', overs: 6, side: {}, first: 0 };
   if (db.players.length < 4) return `<section class="card"><h2>New match</h2><p>Minimum 4 players venum.</p><button class="btn big" onclick="A.go('players')">➕ Add players</button>
-  <button id="micBtn" onclick="A.listenSetup()">🎤 Tap &amp; speak</button><p class="hint">Voice la: <code>add player Kumar</code></p></section>`;
+  ${micBox('setup')}<p class="hint">Voice la: <code>add player Kumar</code></p></section>`;
   const cnt = (k) => Object.values(draft.side).filter((v) => v === k).length;
   const chip = (p) => { const s = draft.side[p.id]; return `<button class="chip ${s === 0 ? 'ta' : s === 1 ? 'tb' : ''}" onclick="A.cycle('${p.id}')">${esc(p.name)}</button>`; };
-  return `<button id="micBtn" onclick="A.listenSetup()">🎤 Tap &amp; speak</button>
+  return `${micBox('setup')}
   <section class="card help"><b>Voice la match set pannunga:</b><br>
   <code>Team A Kumar Ravi Arun</code> · <code>Team B Surendran Karthi Vijay</code> · <code>6 overs</code> · <code>Team B batting first</code> · <code>random teams</code> · <code>add player Dinesh</code> · <code>start</code><br>
   Ellaam ore sentence la kooda sollalam.</section>
@@ -323,7 +338,7 @@ function vScore() {
   return `${head}<section class="card">
     ${batRow(inn.striker, 'striker', true)}${batRow(inn.nonStriker, 'nonStriker', false)}${bowlRow}
     <div class="over">${over}</div></section>
-    <button id="micBtn" onclick="A.listen()">🎤 Tap &amp; speak</button>
+    ${micBox('score')}
     <div class="pad">
       ${[0, 1, 2, 3].map((r) => `<button class="k" onclick="A.run(${r})">${r === 0 ? '•' : r}</button>`).join('')}
       <button class="k r4" onclick="A.run(4)">4</button><button class="k r6" onclick="A.run(6)">6</button>
@@ -501,6 +516,12 @@ const A = window.A = {
   },
   closeSheet() { $('#sheetBg').classList.remove('show'); },
   sheetPick(i) { const f = sheetFns[i]; A.closeSheet(); f(); },
+  typed(e, kind) {
+    e.preventDefault();
+    const v = e.target.c.value.trim(); if (!v) return;
+    (kind === 'setup' ? handleSetupVoice : handleVoice)([v]);
+    const f = document.querySelector('form.cmd input'); if (f) { f.value = ''; }
+  },
   _voice: handleVoice,
   _setupVoice: handleSetupVoice,
 };
